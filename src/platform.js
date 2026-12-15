@@ -74,7 +74,8 @@ $n.Dispose()`;
 // ---------- 用默认程序打开文件 ----------
 async function openFile(file) {
   if (IS_MAC) return run('open', [file]);
-  if (IS_WIN) return run('cmd.exe', ['/c', 'start', '""', file]);
+  // 不用 cmd /c start "" 文件：Node 会把 "" 转写成 "\"\""，start 会把它当成别的参数（Windows 实测）
+  if (IS_WIN) return run('powershell.exe', psArgs('Start-Process -FilePath $env:OA_OPEN_FILE'), { env: { OA_OPEN_FILE: file } });
   return run('xdg-open', [file]);
 }
 

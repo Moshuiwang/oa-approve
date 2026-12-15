@@ -25,7 +25,8 @@ function ensureDirs() {
 }
 
 function stripComments(text) {
-  return text.replace(/^\s*\/\/.*$/gm, '');
+  // 去掉开头的 BOM：Windows 记事本保存 UTF-8 时可能加上，JSON.parse 不认
+  return text.replace(/^\uFEFF/, '').replace(/^\s*\/\/.*$/gm, '');
 }
 
 function loadConfig({ allowMissing = false } = {}) {

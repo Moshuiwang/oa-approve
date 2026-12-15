@@ -52,6 +52,12 @@ test('init 写入地址与账号，示例地址会被拒绝', () => {
   assert.strictEqual(cfg.batchSize, 10);
 });
 
+test('配置文件开头带 BOM（Windows 记事本保存）也能读', () => {
+  const raw = fs.readFileSync(PATHS.config, 'utf8');
+  fs.writeFileSync(PATHS.config, '\ufeff' + raw);
+  try { assert.strictEqual(loadConfig().username, 'tester'); } finally { fs.writeFileSync(PATHS.config, raw); }
+});
+
 // ---------- 页面抽取（jsdom） ----------
 let listItems = null;
 let detail = null;
