@@ -115,6 +115,21 @@ test('E8 详情：页面改写了 Map 时，按“转成文字再传回”的方
   assert.ok(d.fields.some((f) => f.label === '报销总额（元）' && f.value === '3280.50'));
 });
 
+test('E8 详情：读出 #signall 里的签字记录，带时间、不带接收人', () => {
+  const w = loadDom('detail-e8-sign.html');
+  if (!w) return 'skip';
+  const d = runInWindow(w, oa.extractDetailInFrame, { maxOpinionChars: 300 });
+  assert.ok(d.opinions.includes('金额与合同一致，同意。'), d.opinions);
+  // 真实结构：操作人行里自带“接收人 + 时间 + [节点 / 操作]”
+  assert.ok(d.opinions.includes('测试员乙 财务部 2026-12-02 14:30 [2.财务审核 / 批准]'), d.opinions);
+  // 操作人行里没有时间时，从 singleSignTbl 补上
+  assert.ok(d.opinions.includes('测试员甲 产品部（2026-12-01 09:10）'), d.opinions);
+  assert.ok(!d.opinions.includes('Test C'), '接收人的英文名也要去掉');
+  assert.ok(!/\d{2}:\d{2}:\d{2}/.test(d.opinions), '时间只留到分钟');
+  assert.ok(!d.opinions.includes('接收人'), '接收人不应进入意见');
+  assert.ok(!d.opinions.includes(','), '时间不应带多余的逗号');
+});
+
 test('摘要：字段多于上限时，金额和事由优先保留，主表合计优先于明细行', () => {
   const cfg = { ...loadConfig(), maxFieldsPerItem: 8 };
   const fields = [];

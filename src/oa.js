@@ -289,11 +289,28 @@ function extractDetailInFrame(opts) {
     const el = document.querySelector(`input[name="${n}"], input#${n}`);
     if (el && el.value) out.hidden[n] = el.value;
   }
-  // 签字意见：找到表头含“签字意见”或“操作者”的表格，取文字
+  // 签字意见（泛微 E8 实测结构）：#signall 里每条记录是一个 table.liststyle（操作人、部门、操作、意见正文）
+  // 紧跟一个 table.singleSignTbl（头像、操作人、接收人、时间）。接收人只说明交给了谁，不取，省字数
+  const signAll = document.getElementById('signall');
+  if (signAll) {
+    const ts = Array.from(signAll.querySelectorAll('table'));
+    const recs = [];
+    for (let i = 0; i < ts.length; i++) {
+      if (!/liststyle/i.test(ts[i].className)) continue;
+      const main = clean(ts[i].innerText);
+      const next = ts[i + 1] && /singleSignTbl/.test(ts[i + 1].className) ? ts[i + 1] : null;
+      const when = next && next.rows[0] ? (clean(Array.from(next.rows[0].cells).map((c) => c.innerText).join(' ')).match(/\d{4}-\d{1,2}-\d{1,2}( \d{1,2}:\d{2})?/) || [''])[0] : '';
+      // 实测 liststyle 里已含“接收人：xx 时间 [节点 / 操作]”：去掉接收人，时间只留到分钟，已有时间就不再补
+      const short = main.replace(/接收人[:：].*?(?=\d{4}-\d{1,2}-\d{1,2})/, '').replace(/(\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}):\d{2}/g, '$1').replace(/\s+/g, ' ').trim();
+      if (short) recs.push(when && !/\d{4}-\d{1,2}-\d{1,2}/.test(short) ? `${short}（${when}）` : short);
+    }
+    if (recs.length) out.opinions = recs.join('；').slice(0, opts.maxOpinionChars || 300);
+  }
+  // 旧版写法：找表头含“签字意见”或“操作者”的表格，取文字
   const tables = Array.from(document.querySelectorAll('table'));
   const logTbl = tables.filter((t) => t.rows.length > 1 && /签字意见|操作者|处理意见/.test(clean(t.rows[0].innerText)))
     .sort((a, b) => a.innerText.length - b.innerText.length)[0];
-  if (logTbl) out.opinions = clean(logTbl.innerText).slice(0, opts.maxOpinionChars || 300);
+  if (logTbl && !out.opinions) out.opinions = clean(logTbl.innerText).slice(0, opts.maxOpinionChars || 300);
   out.attachments = document.querySelectorAll('a[href*="FileDownload"], a[onclick*="FileDownload"], a[onclick*="downloads("], [id^="selectDownload"]').length;
   return out;
 }
@@ -319,6 +336,17 @@ async function readDetail(context, cfg, requestid) {
     for (const f of page.frames()) {
       const n = await f.evaluate(() => document.querySelectorAll('[id^="field"]').length).catch(() => 0);
       if (n > best.n) best = { f, n };
+    }
+    // 签字记录比表单字段晚 9~23 秒才加载（实测），出现了就往下走；设 signWaitSeconds 为 0 可不等
+    const signWait = (cfg.signWaitSeconds === undefined ? 30 : Number(cfg.signWaitSeconds)) * 1000;
+    if (signWait > 0) {
+      // 不能用 waitForFunction：它在页面里依赖 Map，会被泛微改写的 Map 弄坏而立刻失败。改成自己每 0.5 秒查一次
+      const until = Date.now() + signWait;
+      while (Date.now() < until) {
+        const ok = await best.f.evaluate('!!document.querySelector("#signall table.liststyle")').catch(() => false);
+        if (ok) break;
+        await page.waitForTimeout(500);
+      }
     }
     // 泛微表单页改写了全局 Map，Playwright 直接回传对象会得到 undefined；先在页面里转成 JSON 文本再解析
     const opts = JSON.stringify({ maxOpinionChars: cfg.maxOpinionChars });

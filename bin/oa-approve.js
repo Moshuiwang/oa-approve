@@ -51,7 +51,11 @@ function acquireLock() {
   ensureDirs();
   if (fs.existsSync(PATHS.lock)) {
     const age = Date.now() - fs.statSync(PATHS.lock).mtimeMs;
-    if (age < 30 * 60 * 1000) return false;
+    // 上次运行被 Ctrl+C 或关窗口打断时锁会留下；记录的进程已经不在了，就当没有锁
+    const pid = Number(fs.readFileSync(PATHS.lock, 'utf8'));
+    let alive = false;
+    try { if (pid) { process.kill(pid, 0); alive = true; } } catch (e) { alive = e.code === 'EPERM'; }
+    if (alive && age < 30 * 60 * 1000) return false;
   }
   fs.writeFileSync(PATHS.lock, String(process.pid));
   return true;
