@@ -260,7 +260,11 @@ async function main() {
         console.log(`  OA 账号：${r.cfg.username || '（未填，可用 --user 填上，登录时会自动带出）'}`);
         return 0;
       }
-      case 'login': { const cfg = loadConfig(); await require('../src/oa').interactiveLogin(cfg); return 0; }
+      case 'login': {
+        const cfg = loadConfig();
+        try { await require('../src/oa').interactiveLogin(cfg); } catch (e) { log(`登录失败：${e.message.split('\n')[0]}`); throw e; }
+        return 0;
+      }
       case 'run': return await cmdRun(args);
       case 'copy': return await cmdCopy(args);
       case 'apply': return await cmdApply(args);

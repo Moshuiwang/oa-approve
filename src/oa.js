@@ -58,8 +58,12 @@ async function lightPage(context) {
   return page;
 }
 
+// 泛微 E8 的登录页有两种地址：/login/Login.jsp，以及跳转后的 /wui/theme/ecology8/page/login.jsp
+const LOGIN_URL_RE = /\/login\/|\/login\.jsp/i;
+const isLoginUrl = (u) => LOGIN_URL_RE.test(String(u).split('?')[0]);
+
 async function isLoginPage(page) {
-  if (/\/login\//i.test(page.url())) return true;
+  if (isLoginUrl(page.url())) return true;
   for (const f of page.frames()) {
     const has = await f.$('input[name="userpassword"], input#userpassword').catch(() => null);
     if (has) return true;
@@ -89,10 +93,19 @@ async function interactiveLogin(cfg) {
     if (cfg.username) {
       await page.fill('input[name="loginid"], input#loginid', cfg.username).catch(() => {});
     }
-    console.log('请在弹出的浏览器窗口里登录 OA（最多等 5 分钟）。登录成功后窗口会自动关闭。');
-    await page.waitForURL((u) => !/\/login\//i.test(u.toString()), { timeout: 5 * 60 * 1000 });
-    await page.waitForTimeout(2000);
-    if (await isLoginPage(page)) throw oaError('LOGIN_FAILED', '还停在登录页，登录没有成功');
+    const waitMin = Number(cfg.loginWaitMinutes) || 15;
+    console.log(`请在弹出的浏览器窗口里登录 OA（最多等 ${waitMin} 分钟）。登录成功后窗口会自动关闭。`);
+    // 每 2 秒看一次：地址不是登录页，并且连续两次都没有登录框，才算登录成功
+    const end = Date.now() + waitMin * 60 * 1000;
+    let okTimes = 0;
+    while (Date.now() < end) {
+      if (page.isClosed()) throw oaError('LOGIN_FAILED', '登录窗口被关掉了，登录没有完成');
+      const onLogin = await isLoginPage(page).catch(() => true);
+      okTimes = onLogin ? 0 : okTimes + 1;
+      if (okTimes >= 2) break;
+      await page.waitForTimeout(2000).catch(() => {});
+    }
+    if (okTimes < 2) throw oaError('LOGIN_FAILED', `等了 ${waitMin} 分钟还停在登录页，登录没有完成`);
     await saveState(context);
     log('登录成功，登录状态已保存在本机');
   } finally {
@@ -110,7 +123,7 @@ async function autoLogin(context, cfg, password) {
     await page.fill('input[name="loginid"], input#loginid', cfg.username);
     await page.fill('input[name="userpassword"], input#userpassword', password);
     await Promise.all([
-      page.waitForURL((u) => !/\/login\//i.test(u.toString()), { timeout: 30000 }).catch(() => {}),
+      page.waitForURL((u) => !isLoginUrl(u), { timeout: 30000 }).catch(() => {}),
       page.click('#login, [name="login"], input[type="submit"], button[type="submit"]'),
     ]);
     await page.waitForTimeout(1500);
@@ -143,14 +156,19 @@ async function ensureSession(context, cfg, { getPassword } = {}) {
 // ---------- 列表 ----------
 
 function extractListInFrame() {
-  const t = document.querySelector('table.ListStyle');
-  if (!t) return { headers: [], items: [], total: null, firstId: null };
-  const rows = Array.from(t.rows);
-  const hIdx = rows.findIndex((r) => /请求标题/.test(r.innerText));
-  const headers = hIdx >= 0 ? Array.from(rows[hIdx].cells).map((c) => c.innerText.trim()) : [];
+  // 泛微 E8 的列表控件把表头和数据放在两个 table.ListStyle 里：一个只有表头，一个放数据行
+  const REQ = 'a[href*="requestid="], a[onclick*="requestid="]';
+  const tables = Array.from(document.querySelectorAll('table.ListStyle'));
+  const headTbl = tables.find((t) => Array.from(t.rows).some((r) => /请求标题/.test(r.innerText)));
+  const bodyTbl = tables.find((t) => t.querySelector(REQ)) || headTbl;
+  if (!headTbl && !bodyTbl) return { headers: [], items: [], total: null, firstId: null };
+  const hRows = Array.from((headTbl || bodyTbl).rows);
+  const hRow = hRows.find((r) => /请求标题/.test(r.innerText));
+  const headers = hRow ? Array.from(hRow.cells).map((c) => c.innerText.trim()) : [];
   const items = [];
-  for (const r of rows.slice(hIdx + 1)) {
-    const a = r.querySelector('a[href*="requestid="], a[onclick*="requestid="]');
+  for (const r of Array.from(bodyTbl.rows)) {
+    if (r === hRow) continue;
+    const a = r.querySelector(REQ);
     if (!a) continue;
     const s = (a.getAttribute('href') || '') + ' ' + (a.getAttribute('onclick') || '');
     const m = s.match(/requestid=(\d+)/);
@@ -186,13 +204,16 @@ async function listItems(context, cfg, { source = 'todo', max } = {}) {
   try {
     await page.goto(cfg.baseUrl + entry, { waitUntil: 'domcontentloaded', timeout: 45000 });
     if (await isLoginPage(page)) throw oaError('SESSION_EXPIRED', 'OA 登录已过期，需要重新登录');
-    const frame = await waitForFrame(page, (f) => /WFSearchResult\.jsp/i.test(f.url()), 30000);
+    // OA 有时很慢（实测列表要 60 秒以上才出来），等待上限可在配置里用 pageWaitSeconds 调
+    const waitMs = (Number(cfg.pageWaitSeconds) || 90) * 1000;
+    const frame = await waitForFrame(page, (f) => /WFSearchResult\.jsp/i.test(f.url()), waitMs);
     if (!frame) throw oaError('LAYOUT_CHANGED', '没有找到待办列表（WFSearchResult.jsp）。OA 页面结构可能变了');
-    await frame.waitForSelector('table.ListStyle', { timeout: 30000 });
-    await frame.waitForFunction(() => {
-      const t = document.querySelector('table.ListStyle');
-      return t && (t.querySelector('a[href*="requestid="], a[onclick*="requestid="]') || t.rows.length <= 2);
-    }, null, { timeout: 20000 }).catch(() => {});
+    await frame.waitForSelector('table.ListStyle', { timeout: waitMs }).catch(() => {
+      throw oaError('OA_SLOW', `等了 ${waitMs / 1000} 秒列表还没出来，OA 现在可能很慢，稍后再试`);
+    });
+    // 等数据行出现；列表确实为空时等满 20 秒后照常往下走
+    await frame.waitForFunction(() => !!document.querySelector('table.ListStyle a[href*="requestid="], table.ListStyle a[onclick*="requestid="]'),
+      null, { timeout: 20000 }).catch(() => {});
     const all = [];
     const seen = new Set();
     let total = null;
@@ -204,8 +225,7 @@ async function listItems(context, cfg, { source = 'todo', max } = {}) {
       const prevFirst = res.firstId;
       if (!(await clickNextPage(frame))) break;
       const changed = await frame.waitForFunction((pf) => {
-        const t = document.querySelector('table.ListStyle');
-        const a = t && t.querySelector('a[href*="requestid="], a[onclick*="requestid="]');
+        const a = document.querySelector('table.ListStyle a[href*="requestid="], table.ListStyle a[onclick*="requestid="]');
         if (!a) return false;
         const m = ((a.getAttribute('href') || '') + (a.getAttribute('onclick') || '')).match(/requestid=(\d+)/);
         return m && m[1] !== pf;
@@ -285,7 +305,7 @@ async function readDetail(context, cfg, requestid) {
       { waitUntil: 'domcontentloaded', timeout: 45000 });
     if (await isLoginPage(page)) throw oaError('SESSION_EXPIRED', 'OA 登录已过期，需要重新登录');
     let best = null;
-    const end = Date.now() + 25000;
+    const end = Date.now() + (Number(cfg.pageWaitSeconds) || 90) * 1000;
     while (Date.now() < end) {
       for (const f of page.frames()) {
         const n = await f.evaluate(() => document.querySelectorAll('[id^="field"]').length).catch(() => 0);
@@ -300,7 +320,13 @@ async function readDetail(context, cfg, requestid) {
       const n = await f.evaluate(() => document.querySelectorAll('[id^="field"]').length).catch(() => 0);
       if (n > best.n) best = { f, n };
     }
-    return await best.f.evaluate(extractDetailInFrame, { maxOpinionChars: cfg.maxOpinionChars });
+    // 泛微表单页改写了全局 Map，Playwright 直接回传对象会得到 undefined；先在页面里转成 JSON 文本再解析
+    const opts = JSON.stringify({ maxOpinionChars: cfg.maxOpinionChars });
+    const text = await best.f.evaluate(`JSON.stringify((${extractDetailInFrame.toString()})(${opts}))`);
+    const out = text ? JSON.parse(text) : null;
+    if (!out || !Array.isArray(out.fields)) return { fields: [], hidden: {}, opinions: '', attachments: 0, error: '表单内容没有传回来' };
+    if (!out.fields.length) out.error = '表单里没有读到有内容的字段';
+    return out;
   } finally {
     await page.close();
   }
