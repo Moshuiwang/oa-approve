@@ -1,0 +1,6 @@
+node_modules/
+*.log
+.DS_Store
+# 个人数据不进仓库：配置、登录状态、摘要都在 ~/.oa-approve/
+.oa-approve/
+test/.tmp/

@@ -1,0 +1,19 @@
+{
+  "name": "oa-approve",
+  "version": "0.1.0",
+  "private": true,
+  "description": "泛微 E8 OA 审批助手：本机后台读取待办，生成摘要交给 ChatGPT 按规则给建议，人工提交",
+  "bin": {
+    "oa-approve": "bin/oa-approve.js"
+  },
+  "scripts": {
+    "test": "node test/run-tests.js",
+    "test:full": "npm install --no-save --no-audit --no-fund jsdom@24 && node test/run-tests.js"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
