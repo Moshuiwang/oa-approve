@@ -17,6 +17,13 @@ function cut(v, n) { return v.length > n ? v.slice(0, n) + '…' : v; }
 
 function matchesAny(label, list) { return (list || []).some((k) => k && label.includes(k)); }
 
+// 字段重要程度：0 = 审批要看的（金额、事由等），1 = 一般，2 = 次要（编号、层级、未命名字段）
+function fieldRank(f, cfg) {
+  if (matchesAny(f.label, cfg.priorityLabels)) return 0;
+  if (/^字段\d+$/.test(f.label) || matchesAny(f.label, cfg.lowLabels)) return 2;
+  return 1;
+}
+
 function onlyLabelsFor(item, cfg) {
   const rules = cfg.onlyLabels || {};
   const hay = `${item.title || ''} ${item['工作流'] || ''} ${item['流程类型'] || ''}`;
@@ -36,20 +43,24 @@ function itemLines(item, cfg) {
   if (d && d.error) lines.push(`（详情未读到：${d.error}）`);
   if (d && d.fields) {
     const only = onlyLabelsFor(item, cfg);
+    // 先过滤，再按重要程度挑出 maxFieldsPerItem 个，最后按表单原顺序输出
+    const cand = [];
     const used = new Set();
-    const rows = new Map();
-    let n = 0;
     for (const f of d.fields) {
-      if (n >= cfg.maxFieldsPerItem) { lines.push(`…另有 ${d.fields.length - n} 个字段未列出`); break; }
       if (matchesAny(f.label, cfg.skipLabels)) continue;
       if (only && !matchesAny(f.label, only)) continue;
-      let v = f.value;
-      if (v === item.title) continue;
-      v = matchesAny(f.label, cfg.hideLabels) ? '[已隐藏]' : cut(maskDigits(v), cfg.maxValueChars);
+      if (f.value === item.title) continue;
+      const v = matchesAny(f.label, cfg.hideLabels) ? '[已隐藏]' : cut(maskDigits(f.value), cfg.maxValueChars);
       const sig = `${f.row || 0}:${f.label}=${v}`;
       if (used.has(sig)) continue;
       used.add(sig);
-      n++;
+      cand.push({ f, v, rank: fieldRank(f, cfg), order: cand.length });
+    }
+    // 同等重要时主表字段优先于明细行，避免明细行多时把合计金额挤掉
+    const picked = cand.slice().sort((a, b) => a.rank - b.rank || (a.f.row ? 1 : 0) - (b.f.row ? 1 : 0) || a.order - b.order).slice(0, cfg.maxFieldsPerItem)
+      .sort((a, b) => a.order - b.order);
+    const rows = new Map();
+    for (const { f, v } of picked) {
       if (f.row) {
         // 明细表每行压成一行，省字数
         if (!rows.has(f.row)) rows.set(f.row, []);
@@ -57,6 +68,7 @@ function itemLines(item, cfg) {
       } else lines.push(`- ${f.label}：${v}`);
     }
     for (const [r, parts] of rows) lines.push(`- 明细${r}：${parts.join(' | ')}`);
+    if (cand.length > picked.length) lines.push(`…另有 ${cand.length - picked.length} 个次要字段未列出`);
     if (d.attachments) lines.push(`- 附件：${d.attachments} 个`);
     if (d.opinions) lines.push(`- 已有意见：${cut(maskDigits(d.opinions), cfg.maxOpinionChars)}`);
   }
@@ -120,4 +132,4 @@ function cleanupOld(cfg) {
   return n;
 }
 
-module.exports = { itemLines, batchText, writeRun, latestRun, cleanupOld, maskDigits };
+module.exports = { fieldRank, itemLines, batchText, writeRun, latestRun, cleanupOld, maskDigits };

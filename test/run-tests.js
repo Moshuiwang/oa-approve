@@ -26,7 +26,7 @@ const FIX = path.join(__dirname, 'fixtures');
 function loadDom(file) {
   let JSDOM;
   try { ({ JSDOM } = require('jsdom')); } catch (_) { return null; }
-  const dom = new JSDOM(fs.readFileSync(path.join(FIX, file), 'utf8'));
+  const dom = new JSDOM(fs.readFileSync(path.join(FIX, file), 'utf8'), { runScripts: 'outside-only' });
   const w = dom.window;
   // jsdom 没有 innerText，用 textContent 代替
   Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; } });
@@ -83,6 +83,54 @@ test('从详情页抽出字段、明细行、附件和已有意见', () => {
   assert.strictEqual(d.attachments, 2);
   assert.ok(/情况属实/.test(d.opinions));
   detail = d;
+});
+
+// ---------- 真实泛微 E8 上踩过的坑（2026-12 实测） ----------
+test('登录页判断：两种 E8 登录地址都认得，主页不误判', () => {
+  assert.ok(oa.isLoginUrl('http://oa.test.local/login/Login.jsp?logintype=1'));
+  assert.ok(oa.isLoginUrl('http://oa.test.local/wui/theme/ecology8/page/login.jsp?templateId=3'));
+  assert.ok(!oa.isLoginUrl('http://oa.test.local/wui/main.jsp'));
+  assert.ok(!oa.isLoginUrl('http://oa.test.local/workflow/request/ViewRequest.jsp?from=login.jsp'));
+});
+
+test('E8 列表：表头和数据分在两个表格里也能读出', () => {
+  const w = loadDom('list-e8-split.html');
+  if (!w) return 'skip';
+  const res = runInWindow(w, oa.extractListInFrame);
+  assert.deepStrictEqual(res.items.map((i) => i.requestid), ['200001', '200002']);
+  assert.strictEqual(res.items[1]['工作流'], '付款流程');
+  assert.strictEqual(res.items[1]['当前节点'], '财务审核');
+  assert.strictEqual(res.total, 2);
+});
+
+test('E8 详情：页面改写了 Map 时，按“转成文字再传回”的方式仍能读出', () => {
+  const w = loadDom('detail.html');
+  if (!w) return 'skip';
+  // 真实 E8 表单页把 window.Map 换成了自己的实现；提取函数会被转成字符串放进页面里执行，
+  // 所以它不能引用外部变量，也不能依赖页面里的 Map
+  w.Map = function FakeMap() { this.broken = true; };
+  w.eval('window.__oaResult = JSON.stringify((' + oa.extractDetailInFrame.toString() + ')({ maxOpinionChars: 300 }))');
+  const d = JSON.parse(w.__oaResult);
+  assert.ok(d.fields.length >= 6, `只读到 ${d.fields.length} 个字段`);
+  assert.ok(d.fields.some((f) => f.label === '报销总额（元）' && f.value === '3280.50'));
+});
+
+test('摘要：字段多于上限时，金额和事由优先保留，主表合计优先于明细行', () => {
+  const cfg = { ...loadConfig(), maxFieldsPerItem: 8 };
+  const fields = [];
+  for (let i = 1; i <= 10; i++) fields.push({ label: `基础信息${i}`, value: `值${i}`, row: null });
+  fields.push({ label: '表单编号', value: 'FK-001', row: null });
+  for (let r = 1; r <= 6; r++) fields.push({ label: '发票金额', value: String(100 * r), row: r });
+  fields.push({ label: '费用事由', value: '客户交流会', row: null });
+  fields.push({ label: '申请付款金额', value: '2100.00', row: null });
+  fields.push({ label: '发票金额合计', value: '2100.00', row: null });
+  const text = digest.itemLines({ requestid: '1', title: 't', detail: { fields } }, cfg).join('\n');
+  assert.ok(text.includes('- 申请付款金额：2100.00'));
+  assert.ok(text.includes('- 发票金额合计：2100.00'));
+  assert.ok(text.includes('- 费用事由：客户交流会'));
+  assert.ok(!text.includes('表单编号'));
+  assert.ok(text.indexOf('费用事由') < text.indexOf('申请付款金额'), '输出应保持表单原顺序');
+  assert.ok(/…另有 \d+ 个次要字段未列出/.test(text));
 });
 
 // ---------- 摘要 ----------

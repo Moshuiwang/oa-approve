@@ -332,4 +332,4 @@ async function readDetail(context, cfg, requestid) {
   }
 }
 
-module.exports = { oaError, launch, newContext, saveState, ensureSession, interactiveLogin, listItems, readDetail, extractListInFrame, extractDetailInFrame };
+module.exports = { oaError, isLoginUrl, launch, newContext, saveState, ensureSession, interactiveLogin, listItems, readDetail, extractListInFrame, extractDetailInFrame };
