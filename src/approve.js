@@ -121,6 +121,57 @@ async function fillRemark(body, text, waitMs = 30000) {
 
 const OK_CONFIRM = (m) => /(确定|确认|是否)/.test(m) && /(提交|批准)/.test(m);
 
+// E8 点“批准”后可能弹出页面自己画的提示层（不是浏览器的 confirm），例如“信息确认：可用预算余额不足”。
+// 找出所有框架里看得见的提示层，返回 JSON 字符串 [{ text, buttons: [按钮文字] }]
+const FIND_LAYERS = `(function(){
+  var out = [];
+  var els = document.querySelectorAll('div, table');
+  for (var i = 0; i < els.length; i++) {
+    var e = els[i];
+    var cs = getComputedStyle(e);
+    var z = parseInt(cs.zIndex, 10) || 0;
+    if (z < 1000 || cs.display === 'none' || cs.visibility === 'hidden' || e.offsetWidth < 100) continue;
+    var text = String(e.innerText || '').replace(/\\s+/g, ' ');
+    if (!/信息确认|提示|警告|确认/.test(text)) continue;
+    var bs = e.querySelectorAll('input[type=button], button, a, span');
+    var names = [];
+    for (var j = 0; j < bs.length; j++) {
+      var t = String(bs[j].value || bs[j].textContent || '').replace(/\\s+/g, '');
+      if (t && t.length <= 6 && bs[j].offsetWidth > 0) names.push(t);
+    }
+    out.push({ text: text.slice(0, 400), buttons: names });
+  }
+  return JSON.stringify(out);
+})()`;
+
+// 在提示层里点“确定/继续”一类的按钮。只点层里看得见的、文字完全匹配的按钮
+const CLICK_LAYER_OK = `(function(){
+  var ok = /^(确定|继续|继续提交|是|确认)$/;
+  var els = document.querySelectorAll('div, table');
+  for (var i = 0; i < els.length; i++) {
+    var e = els[i];
+    var cs = getComputedStyle(e);
+    if ((parseInt(cs.zIndex, 10) || 0) < 1000 || cs.display === 'none' || cs.visibility === 'hidden' || e.offsetWidth < 100) continue;
+    if (!/信息确认|提示|警告|确认/.test(String(e.innerText || ''))) continue;
+    var bs = e.querySelectorAll('input[type=button], button, a, span');
+    for (var j = 0; j < bs.length; j++) {
+      var t = String(bs[j].value || bs[j].textContent || '').replace(/\\s+/g, '');
+      if (ok.test(t) && bs[j].offsetWidth > 0) { bs[j].click(); return t; }
+    }
+  }
+  return '';
+})()`;
+
+async function readLayers(page) {
+  const all = [];
+  for (const f of page.frames()) {
+    const t = await f.evaluate(FIND_LAYERS).catch(() => '');
+    if (!t) continue;
+    try { for (const l of JSON.parse(t)) if (l.text.replace(/\s/g, '')) all.push({ frame: f, ...l }); } catch (_) {}
+  }
+  return all;
+}
+
 // 点“批准”并确认结果。页面弹出的确认框只接受“确定提交/批准”一类的 confirm，其他一律取消并报错。
 // 返回 { ok: true } 或 { ok: false, why, stop }；stop 为 true 表示遇到意外，整批都应停下
 async function clickApprove(page, top, cfg) {
@@ -147,10 +198,24 @@ async function clickApprove(page, top, cfg) {
     // 框架被销毁导致读不到时，记为“不确定”，交给后面的待办核对
     const until = Date.now() + (cfg.pageWaitSeconds || 90) * 1000;
     let unsure = false;
+    const accept = (cfg.approveAcceptWarnings || []).filter(Boolean);
+    const accepted = [];
     while (Date.now() < until) {
       await page.waitForTimeout(1500);
       const odd = dialogs.find((x) => !x.ok);
       if (odd) return { ok: false, why: `页面提示：${odd.msg.slice(0, 80)}`, stop: true };
+      // 页面自己画的提示层：内容命中“允许自动确认的警告”（approveAcceptWarnings）才点“确定”，否则把原文报给用户
+      const layers = (await readLayers(page)).filter((l) => !accepted.includes(l.text));
+      if (layers.length) {
+        const l = layers[0];
+        const hit = accept.find((k) => l.text.includes(k));
+        if (!hit) return { ok: false, why: `OA 提示：${l.text.slice(0, 200)}`, stop: true };
+        const clicked = await l.frame.evaluate(CLICK_LAYER_OK).catch(() => '');
+        if (!clicked) return { ok: false, why: `OA 提示里没找到“确定”按钮：${l.text.slice(0, 120)}`, stop: true };
+        accepted.push(l.text);
+        log(`OA 提示“${hit}”，按设置确认继续（点了“${clicked}”）`);
+        continue;
+      }
       if (page.isClosed()) return { ok: true, unsure: true };
       if (page.url() !== before) return { ok: true };
       let still;
@@ -197,4 +262,4 @@ async function approveOne(context, cfg, requestid, text, { mode, oa }) {
   }
 }
 
-module.exports = { parseRules, loadRules, checkAuto, approveOne, openForApproval, fillRemark, hasApproveButton, clickApprove, verifyApproved, FIND_APPROVE, OK_CONFIRM };
+module.exports = { FIND_LAYERS, CLICK_LAYER_OK, readLayers, parseRules, loadRules, checkAuto, approveOne, openForApproval, fillRemark, hasApproveButton, clickApprove, verifyApproved, FIND_APPROVE, OK_CONFIRM };

@@ -12,6 +12,7 @@
   "batchSize": 10,
   "keepDays": 14,
   "approveMaxAgeHours": 12,
+  "approveAcceptWarnings": [],
   "historyDelayMs": 1000,
 
   "maxFieldsPerItem": 25,

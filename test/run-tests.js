@@ -309,6 +309,26 @@ test('历史收集：读→写→再读多轮，防公式引号不叠加，内�
   assert.ok(!fs.readdirSync(path.dirname(f)).some((n) => n.endsWith('.tmp')), '不留临时文件');
 });
 
+test('自动审批：OA 自己画的提示层能读出原文，只点层里的“确定”', () => {
+  let JSDOM;
+  try { ({ JSDOM } = require('jsdom')); } catch (_) { return 'skip'; }
+  const ap = require('../src/approve');
+  // 仿真实 E8：点“批准”后弹出“信息确认：可用预算余额不足”（合成数据）
+  const w = new JSDOM('<input type="button" value="确定" id="outside">'
+    + '<div style="z-index:1002;position:absolute">信息确认 明细表1: 第1行，可用预算余额不足! 当前可用金额：-100.00'
+    + '<input type="button" value="确定" id="ok"><input type="button" value="取消" id="no"></div>', { runScripts: 'outside-only' }).window;
+  Object.defineProperty(w.HTMLElement.prototype, 'offsetWidth', { get() { return 300; } });
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; } });
+  const layers = JSON.parse(w.eval(ap.FIND_LAYERS));
+  assert.strictEqual(layers.length, 1);
+  assert.ok(layers[0].text.includes('可用预算余额不足'));
+  assert.deepStrictEqual(layers[0].buttons, ['确定', '取消']);
+  const hit = [];
+  for (const id of ['outside', 'ok', 'no']) w.document.getElementById(id).onclick = () => hit.push(id);
+  assert.strictEqual(w.eval(ap.CLICK_LAYER_OK), '确定');
+  assert.deepStrictEqual(hit, ['ok'], '只点提示层里的“确定”，不点层外的，也不点“取消”');
+});
+
 test('摘要：字段多于上限时，金额和事由优先保留，主表合计优先于明细行', () => {
   const cfg = { ...loadConfig(), maxFieldsPerItem: 8 };
   const fields = [];
