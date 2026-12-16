@@ -80,8 +80,13 @@ async function openFile(file) {
 }
 
 // ---------- 密码保存（可选，只在用户自己执行 password set 时） ----------
-// Mac：系统钥匙串；Windows：当前用户的 DPAPI 加密文件，只有本人账户能解开。
-async function setPassword(username) {
+// Mac：系统钥匙串；Windows：DPAPI 加密文件。
+// Windows 默认按“当前用户”加密：只有本人账户、且在输入过 Windows 密码的会话里（桌面、定时任务）能解开。
+// 可选 machine：按“本机”加密，本机任何账户的程序都能解开（靠用户目录的文件权限挡住其他人），
+// 好处是用 SSH 密钥等不输 Windows 密码的方式登录时也能自动登录。文件里以 “M:” 开头区分。
+const PS_MACHINE_PROTECT = `Add-Type -AssemblyName System.Security; function ProtectM([string]$t) { 'M:' + [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)) }`;
+
+async function setPassword(username, { machine = false } = {}) {
   if (!username) throw new Error('请先在配置文件里填 username');
   if (IS_MAC) {
     // -w 不带值：由 security 在终端里提示输入，密码不经过本程序
@@ -90,7 +95,9 @@ async function setPassword(username) {
   }
   if (IS_WIN) {
     const target = PATHS.secretWin.replace(/'/g, "''");
-    const script = `$p = Read-Host -AsSecureString 'OA 密码（输入时不显示）'; $p | ConvertFrom-SecureString | Set-Content -LiteralPath '${target}' -Encoding ASCII`;
+    const script = machine
+      ? `${PS_MACHINE_PROTECT}; $p = Read-Host -AsSecureString 'OA 密码（输入时不显示）'; $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($p); $t=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($b); [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b); Set-Content -LiteralPath '${target}' -Value (ProtectM $t) -Encoding ASCII`
+      : `$p = Read-Host -AsSecureString 'OA 密码（输入时不显示）'; $p | ConvertFrom-SecureString | Set-Content -LiteralPath '${target}' -Encoding ASCII`;
     return run('powershell.exe', ['-NoProfile', '-Command', script], { inherit: true });
   }
   throw new Error('当前系统不支持保存密码');
@@ -102,7 +109,9 @@ async function getPassword(username) {
     if (IS_WIN) {
       if (!fs.existsSync(PATHS.secretWin)) return null;
       const target = PATHS.secretWin.replace(/'/g, "''");
-      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s = Get-Content -LiteralPath '${target}' | ConvertTo-SecureString; $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)`;
+      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $c = (Get-Content -LiteralPath '${target}' -Raw) -replace '\\s', ''; `
+        + `if ($c.StartsWith('M:')) { Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($c.Substring(2)), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)) } `
+        + `else { $s = $c | ConvertTo-SecureString; $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) }`;
       return (await run('powershell.exe', psArgs(script))).replace(/\r?\n$/, '');
     }
   } catch (_) { return null; }

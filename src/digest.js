@@ -56,20 +56,53 @@ function itemLines(item, cfg) {
       used.add(sig);
       cand.push({ f, v, rank: fieldRank(f, cfg), order: cand.length });
     }
-    // 同等重要时主表字段优先于明细行，避免明细行多时把合计金额挤掉
-    const picked = cand.slice().sort((a, b) => a.rank - b.rank || (a.f.row ? 1 : 0) - (b.f.row ? 1 : 0) || a.order - b.order).slice(0, cfg.maxFieldsPerItem)
-      .sort((a, b) => a.order - b.order);
+    // 主表字段和明细行分开计数：主表按重要程度挑 maxFieldsPerItem 个；明细行单独计数，
+    // 每行按重要程度挑 maxDetailFieldsPerRow 个，最多 maxDetailRows 行。都按表单原顺序输出。
+    // （以前两者共用 25 个名额，付款单 5 行发票只显示了 2 行，合计对不上）
+    const byRank = (a, b) => a.rank - b.rank || a.order - b.order;
+    const byOrder = (a, b) => a.order - b.order;
+    const main = cand.filter((c) => !c.f.row);
+    const pickedMain = main.slice().sort(byRank).slice(0, cfg.maxFieldsPerItem).sort(byOrder);
+    for (const { f, v } of pickedMain) lines.push(`- ${f.label}：${v}`);
+    let dropped = main.length - pickedMain.length;
     const rows = new Map();
-    for (const { f, v } of picked) {
-      if (f.row) {
-        // 明细表每行压成一行，省字数
-        if (!rows.has(f.row)) rows.set(f.row, []);
-        rows.get(f.row).push(`${f.label} ${v}`);
-      } else lines.push(`- ${f.label}：${v}`);
+    for (const c of cand) if (c.f.row) { if (!rows.has(c.f.row)) rows.set(c.f.row, []); rows.get(c.f.row).push(c); }
+    const rowNos = [...rows.keys()].sort((a, b) => a - b);
+    // 写 0 就是 0（不列明细），没写或写错才用默认值
+    const num = (v, def) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? def : Math.max(0, Math.floor(Number(v))));
+    const maxRows = num(cfg.maxDetailRows, 30);
+    const perRow = maxRows ? num(cfg.maxDetailFieldsPerRow, 10) : 0;
+    const shownRows = perRow ? Math.min(rowNos.length, maxRows) : 0;
+    // 两行以上明细时，每行都一样的字段（预算、费用类型、币种等）只在“每行相同”里列一次。
+    // 金额类字段例外，始终留在每行：两行金额碰巧相同时也要看得出是两笔
+    const AMOUNT = /金额|合计|总额|单价|数量|天数|时数/;
+    const same = new Map();
+    if (shownRows > 1) {
+      for (const c of rows.get(rowNos[0])) {
+        if (AMOUNT.test(c.f.label)) continue;
+        if (rowNos.every((r) => rows.get(r).some((x) => x.f.label === c.f.label && x.v === c.v))) same.set(c.f.label, c);
+      }
+      if (same.size) {
+        const keep = [...same.values()].sort(byRank).slice(0, perRow).sort(byOrder);
+        dropped += same.size - keep.length;
+        lines.push(`- 明细每行相同：${keep.map(({ f, v }) => `${f.label} ${v}`).join(' | ')}`);
+        for (const r of rowNos) rows.set(r, rows.get(r).filter((x) => !(same.has(x.f.label) && same.get(x.f.label).v === x.v)));
+      }
     }
-    for (const [r, parts] of rows) lines.push(`- 明细${r}：${parts.join(' | ')}`);
-    if (cand.length > picked.length) lines.push(`…另有 ${cand.length - picked.length} 个次要字段未列出`);
-    if (d.attachments) lines.push(`- 附件：${d.attachments} 个`);
+    for (const r of rowNos.slice(0, shownRows)) {
+      const all = rows.get(r);
+      const keep = all.slice().sort(byRank).slice(0, perRow).sort(byOrder);
+      dropped += all.length - keep.length;
+      // 明细表每行压成一行，省字数
+      lines.push(`- 明细${r}：${keep.length ? keep.map(({ f, v }) => `${f.label} ${v}`).join(' | ') : '（同“明细每行相同”）'}`);
+    }
+    if (rowNos.length > shownRows) lines.push(`…另有 ${rowNos.length - shownRows} 行明细未列出`);
+    if (dropped > 0) lines.push(`…另有 ${dropped} 个次要字段未列出`);
+    if (d.files && d.files.length) {
+      // 列出文件名和大小；下载过的注明“已下载”，方便 ChatGPT 桌面版按路径去读
+      const list = d.files.map((f) => `${cut(f.name, 60)}${f.size ? `（${f.size}）` : ''}${f.saved ? '［已下载］' : ''}`);
+      lines.push(`- 附件（${d.files.length} 个）：${list.join('；')}`);
+    } else if (d.attachments) lines.push(`- 附件：${d.attachments} 个`);
     if (d.opinions) lines.push(`- 已有意见：${cut(maskDigits(d.opinions), cfg.maxOpinionChars)}`);
   }
   return lines;
@@ -90,9 +123,14 @@ function runDirName(d = new Date()) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-function writeRun(items, cfg, { source }) {
+function newRunDir() {
   const dir = path.join(PATHS.out, runDirName());
   fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function writeRun(items, cfg, { source, dir } = {}) {
+  dir = dir || newRunDir();
   const size = cfg.batchSize;
   const batches = [];
   for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size));
@@ -132,4 +170,4 @@ function cleanupOld(cfg) {
   return n;
 }
 
-module.exports = { fieldRank, itemLines, batchText, writeRun, latestRun, cleanupOld, maskDigits };
+module.exports = { fieldRank, itemLines, batchText, writeRun, newRunDir, latestRun, cleanupOld, maskDigits };

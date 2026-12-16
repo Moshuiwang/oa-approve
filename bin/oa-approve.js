@@ -72,7 +72,7 @@ async function cmdRun(args) {
   const withDetail = args['no-detail'] ? false : cfg.readDetail !== false;
   if (!acquireLock()) { log('上一次运行还没结束，这次跳过'); return 0; }
   const oa = require('../src/oa');
-  const { writeRun, cleanupOld } = require('../src/digest');
+  const { writeRun, cleanupOld, newRunDir } = require('../src/digest');
   const started = Date.now();
   let browser;
   try {
@@ -94,6 +94,12 @@ async function cmdRun(args) {
       }
       if (!scheduled && items.length) process.stdout.write('\n');
     }
+    // 附件：先定好这次的摘要目录，下载完再写摘要，摘要里能标出哪些已下载
+    let dl = null;
+    const runDir = withDetail && cfg.downloadAttachments ? newRunDir() : null;
+    if (runDir && items.length) {
+      dl = await oa.downloadAttachments(context, cfg, items, runDir);
+    }
     await oa.saveState(context);
     const removed = cleanupOld(cfg);
     if (!items.length) {
@@ -102,7 +108,8 @@ async function cmdRun(args) {
       if (notifyOn && scheduled) await platform.notify('OA 审批助手', '现在没有待办');
       return 0;
     }
-    const meta = writeRun(items, cfg, { source });
+    const meta = writeRun(items, cfg, { source, dir: runDir });
+    if (dl) log(`附件：下载 ${dl.saved} 个${dl.skipped ? `，按设置跳过 ${dl.skipped} 个` : ''}${dl.failed ? `，失败 ${dl.failed} 个` : ''}，在 ${path.join(meta.dir, '附件')}`);
     const secs = Math.round((Date.now() - started) / 1000);
     const failed = items.filter((it) => it.detail && it.detail.error).length;
     log(`完成：${items.length} 条，分 ${meta.batches} 批，用时 ${secs} 秒${failed ? `，${failed} 条详情未读到` : ''}${removed ? `，清理旧摘要 ${removed} 份` : ''}`);
@@ -197,13 +204,17 @@ async function cmdSchedule(args) {
 async function cmdPassword(args) {
   const cfg = loadConfig();
   if (args._[1] === 'set') {
-    await platform.setPassword(cfg.username);
-    console.log('密码已存进本机系统钥匙串（Mac）/ 本人账户加密文件（Windows）。');
+    const machine = !!args.machine;
+    if (machine && !platform.IS_WIN) throw new Error('--machine 只用于 Windows');
+    await platform.setPassword(cfg.username, { machine });
+    console.log(platform.IS_MAC ? '密码已存进本机系统钥匙串。'
+      : machine ? '密码已按“本机”加密保存：本机任何账户的程序都能解开，请确认这台电脑只有你自己在用。'
+        : '密码已用你的 Windows 账户加密保存，只有你的账户能解开。');
     if (!cfg.autoLogin) console.log(`要让定时运行在登录过期时自动登录，请把配置文件里的 "autoLogin" 改成 true：${PATHS.config}`);
   } else if (args._[1] === 'remove') {
     await platform.removePassword(cfg.username);
     console.log('已删除保存的密码。');
-  } else console.log('用法：oa-approve password set | remove');
+  } else console.log('用法：oa-approve password set [--machine] | remove');
   return 0;
 }
 

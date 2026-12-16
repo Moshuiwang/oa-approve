@@ -3,6 +3,15 @@
      table.liststyle（意见行 + 操作人行）后跟 table.singleSignTbl（头像、操作人、接收人、时间）。不含真实单据。 -->
 <html><head><meta charset="utf-8"></head><body>
 <table class="main"><tr><td>申请付款金额</td><td><span id="field8001span">2100.00</span></td></tr></table>
+<!-- 附件区（合成，仿 E8 结构：每个附件有“大小”和“下载按钮”两个元素） -->
+<script>function downloads(files){ document.getElementById("fileDownload").src="/weaver/weaver.file.FileDownload?f_weaver_belongto_userid=7&f_weaver_belongto_usertype=0&fileid="+files+"&download=1&requestid=9&desrequestid=0"; }</script>
+<table class="att">
+<tr><td class="fieldvalueClass"><div><a onclick="addDocReadTag('11');openDocExt('11','11','901',0)" title="测试发票A.pdf">测试发票A.pdf</a>&nbsp;</div>
+<span id="selectDownload"><nobr><span>210K</span><a onclick="addDocReadTag('11');downloads('901')" title="下载"></a></nobr></span></td></tr>
+<tr><td class="fieldvalueClass"><div><a onclick="addDocReadTag('12');openDocExt('12','12','902',0)" title="测试合同 B.docx">测试合同 B.docx</a>&nbsp;</div>
+<span id="selectDownload"><nobr><span>1024K</span><a onclick="addDocReadTag('12');downloads('902')" title="下载"></a></nobr></span></td></tr>
+</table>
+<iframe id="fileDownload"></iframe>
 <div id="signscrollfixed"><div class="signblockbarclass">签字意见 流转意见</div></div>
 <div id="signall">
   <div id="signid_1">

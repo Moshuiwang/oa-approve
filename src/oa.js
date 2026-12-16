@@ -2,6 +2,7 @@
 // 读取泛微 E8 页面。全部在无界面浏览器里进行，不占用户屏幕；登录（login 命令）除外。
 // 只做读取：打开列表页和详情页，不点任何按钮，不提交、不保存。
 const fs = require('fs');
+const path = require('path');
 const { PATHS } = require('./config');
 const { log } = require('./log');
 
@@ -129,7 +130,7 @@ async function autoLogin(context, cfg, password) {
     await page.waitForTimeout(1500);
     if (await isLoginPage(page)) throw oaError('LOGIN_FAILED', '自动登录没有成功（密码可能已改，或需要验证码）');
     await saveState(context);
-    log('已用钥匙串里的密码自动登录');
+    log('已用保存的密码自动登录');
   } finally {
     await page.close();
   }
@@ -156,6 +157,8 @@ async function ensureSession(context, cfg, { getPassword } = {}) {
 // ---------- 列表 ----------
 
 function extractListInFrame() {
+  // 不用 String.prototype.trim：泛微 E8 部分页面把它改成了删除所有空白（实测 "a b c" 变 "abc"）
+  const tr = (v) => String(v || '').replace(/\s+/g, ' ').replace(/^ | $/g, '');
   // 泛微 E8 的列表控件把表头和数据放在两个 table.ListStyle 里：一个只有表头，一个放数据行
   const REQ = 'a[href*="requestid="], a[onclick*="requestid="]';
   const tables = Array.from(document.querySelectorAll('table.ListStyle'));
@@ -164,7 +167,7 @@ function extractListInFrame() {
   if (!headTbl && !bodyTbl) return { headers: [], items: [], total: null, firstId: null };
   const hRows = Array.from((headTbl || bodyTbl).rows);
   const hRow = hRows.find((r) => /请求标题/.test(r.innerText));
-  const headers = hRow ? Array.from(hRow.cells).map((c) => c.innerText.trim()) : [];
+  const headers = hRow ? Array.from(hRow.cells).map((c) => tr(c.innerText)) : [];
   const items = [];
   for (const r of Array.from(bodyTbl.rows)) {
     if (r === hRow) continue;
@@ -173,8 +176,8 @@ function extractListInFrame() {
     const s = (a.getAttribute('href') || '') + ' ' + (a.getAttribute('onclick') || '');
     const m = s.match(/requestid=(\d+)/);
     if (!m) continue;
-    const cells = Array.from(r.cells).map((c) => c.innerText.trim().replace(/\s+/g, ' '));
-    const rec = { requestid: m[1], title: a.innerText.trim().replace(/\s+/g, ' ') };
+    const cells = Array.from(r.cells).map((c) => tr(c.innerText));
+    const rec = { requestid: m[1], title: tr(a.innerText) };
     headers.forEach((h, i) => { if (h && cells[i] !== undefined && h !== '请求标题') rec[h] = cells[i]; });
     items.push(rec);
   }
@@ -186,7 +189,7 @@ async function clickNextPage(frame) {
   const next = await frame.evaluateHandle(() => {
     const cands = Array.from(document.querySelectorAll('a, span, button, input[type="button"]'));
     return cands.find((el) => {
-      const txt = (el.innerText || el.value || el.title || '').trim();
+      const txt = String(el.innerText || el.value || el.title || '').replace(/^\s+|\s+$/g, '');
       if (!/^(下一页|下页|>)$/.test(txt) && !/next/i.test(el.className || '')) return false;
       const dis = el.disabled || /disable|gray/i.test(el.className || '') || el.getAttribute('disabled') !== null;
       return !dis;
@@ -241,9 +244,11 @@ async function listItems(context, cfg, { source = 'todo', max } = {}) {
 // ---------- 详情 ----------
 
 function extractDetailInFrame(opts) {
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  // 不用 String.prototype.trim：泛微 E8 部分页面把它改成了删除所有空白（实测 "a b c" 变 "abc"）
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').replace(/^ | $/g, '');
   const out = { fields: [], hidden: {}, opinions: '', attachments: 0, pageTitle: document.title || '' };
-  const seen = new Set();
+  // 不用 Set/Map：泛微 E8 页面会改写这些内置对象
+  const seen = Object.create(null);
   const els = Array.from(document.querySelectorAll('[id^="field"]'));
   const labelOf = (node, isDetailRow) => {
     const cell = node && node.closest('td,th');
@@ -268,7 +273,7 @@ function extractDetailInFrame(opts) {
     const m = el.id.match(/^field(\d+)(?:_(\d+))?(span)?$/);
     if (!m) continue;
     const key = m[1] + (m[2] !== undefined ? '_' + m[2] : '');
-    if (seen.has(key)) continue;
+    if (seen[key]) continue;
     const span = document.getElementById('field' + key + 'span');
     const input = document.getElementById('field' + key);
     let val = '';
@@ -279,7 +284,7 @@ function extractDetailInFrame(opts) {
       else if (input.type !== 'hidden') val = clean(input.value);
     }
     if (!val) continue;
-    seen.add(key);
+    seen[key] = 1;
     const isDetailRow = m[2] !== undefined;
     let label = labelOf(span || input, isDetailRow).replace(/[:：*\s]+$/, '');
     if (label.length > 30) label = label.slice(0, 30);
@@ -294,14 +299,30 @@ function extractDetailInFrame(opts) {
   const signAll = document.getElementById('signall');
   if (signAll) {
     const ts = Array.from(signAll.querySelectorAll('table'));
+    // 逐个文字节点用空格拼接：签字区没被渲染时 innerText 会把单元格挤在一起（Windows 实测“姓名部门2026-12-1611:23:29”）
+    const words = (el) => {
+      const parts = [];
+      const w = document.createTreeWalker(el, 4); // 4 = 只要文字节点
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const p = n.parentElement;
+        if (p && /^(SCRIPT|STYLE)$/.test(p.tagName)) continue;
+        // 跳过页面藏起来的文字（实测转发按钮里藏着工号和姓名）
+        let hid = false;
+        for (let e = p; e && e !== el; e = e.parentElement) if (/display\s*:\s*none/i.test(e.getAttribute('style') || '')) { hid = true; break; }
+        if (hid) continue;
+        const t = clean(n.nodeValue);
+        if (t) parts.push(t);
+      }
+      return parts.join(' ');
+    };
     const recs = [];
     for (let i = 0; i < ts.length; i++) {
       if (!/liststyle/i.test(ts[i].className)) continue;
-      const main = clean(ts[i].innerText);
+      const main = clean(words(ts[i]));
       const next = ts[i + 1] && /singleSignTbl/.test(ts[i + 1].className) ? ts[i + 1] : null;
-      const when = next && next.rows[0] ? (clean(Array.from(next.rows[0].cells).map((c) => c.innerText).join(' ')).match(/\d{4}-\d{1,2}-\d{1,2}( \d{1,2}:\d{2})?/) || [''])[0] : '';
+      const when = next && next.rows[0] ? (clean(words(next.rows[0])).match(/\d{4}-\d{1,2}-\d{1,2}( \d{1,2}:\d{2})?/) || [''])[0] : '';
       // 实测 liststyle 里已含“接收人：xx 时间 [节点 / 操作]”：去掉接收人，时间只留到分钟，已有时间就不再补
-      const short = main.replace(/接收人[:：].*?(?=\d{4}-\d{1,2}-\d{1,2})/, '').replace(/(\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}):\d{2}/g, '$1').replace(/\s+/g, ' ').trim();
+      const short = clean(main.replace(/接收人[:：].*?(?=\d{4}-\d{1,2}-\d{1,2})/, '').replace(/(\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}):\d{2}/g, '$1'));
       if (short) recs.push(when && !/\d{4}-\d{1,2}-\d{1,2}/.test(short) ? `${short}（${when}）` : short);
     }
     if (recs.length) out.opinions = recs.join('；').slice(0, opts.maxOpinionChars || 300);
@@ -311,7 +332,42 @@ function extractDetailInFrame(opts) {
   const logTbl = tables.filter((t) => t.rows.length > 1 && /签字意见|操作者|处理意见/.test(clean(t.rows[0].innerText)))
     .sort((a, b) => a.innerText.length - b.innerText.length)[0];
   if (logTbl && !out.opinions) out.opinions = clean(logTbl.innerText).slice(0, opts.maxOpinionChars || 300);
-  out.attachments = document.querySelectorAll('a[href*="FileDownload"], a[onclick*="FileDownload"], a[onclick*="downloads("], [id^="selectDownload"]').length;
+  // 附件（泛微 E8 实测）：每个附件一行，文件名在 a[onclick*=openDocExt] 的 title，大小在 #selectDownload 里，
+  // 下载按钮 onclick="addDocReadTag(..);downloads('文件ID')"。下载地址按页面自己的 downloads 函数拼。
+  // 注意每个附件有“大小”和“下载按钮”两个元素，以前按元素数数会翻倍
+  out.files = [];
+  const seenFile = Object.create(null);
+  let dlPrefix = '';
+  let dlSuffix = '';
+  try {
+    const src = typeof downloads === 'function' ? String(downloads) : '';
+    const dm = src.match(/"(\/weaver\/weaver\.file\.FileDownload\?[^"]*fileid=)"\s*\+\s*\w+\s*\+\s*"([^"]*)"/);
+    if (dm) { dlPrefix = dm[1]; dlSuffix = dm[2]; }
+  } catch (_) {}
+  const sizeOf = (row) => {
+    const sp = row && row.querySelector('#selectDownload');
+    const m = clean(sp ? sp.textContent : '').match(/\d+(\.\d+)?\s*[KMG]B?/i);
+    return m ? m[0].replace(/\s+/g, '') : '';
+  };
+  for (const a of Array.from(document.querySelectorAll('a[onclick*="downloads("]'))) {
+    const m = (a.getAttribute('onclick') || '').match(/downloads\(\s*'?(\d+)/);
+    if (!m || seenFile[m[1]]) continue;
+    seenFile[m[1]] = 1;
+    const row = a.closest('tr');
+    const nameEl = row && row.querySelector('a[onclick*="openDocExt"], a[title]');
+    const name = clean(nameEl ? (nameEl.getAttribute('title') || nameEl.textContent) : '') || `附件${m[1]}`;
+    const url = (dlPrefix || '/weaver/weaver.file.FileDownload?fileid=') + m[1] + (dlPrefix ? dlSuffix : '&download=1');
+    out.files.push({ name, size: sizeOf(row), id: m[1], url });
+  }
+  // 旧版写法：直接是 FileDownload 链接
+  for (const a of Array.from(document.querySelectorAll('a[href*="FileDownload"]'))) {
+    const href = a.getAttribute('href') || '';
+    const m = href.match(/fileid=(\d+)/);
+    if (!m || seenFile[m[1]]) continue;
+    seenFile[m[1]] = 1;
+    out.files.push({ name: clean(a.getAttribute('title') || a.textContent) || `附件${m[1]}`, size: '', id: m[1], url: href });
+  }
+  out.attachments = out.files.length;
   return out;
 }
 
@@ -360,4 +416,44 @@ async function readDetail(context, cfg, requestid) {
   }
 }
 
-module.exports = { oaError, isLoginUrl, launch, newContext, saveState, ensureSession, interactiveLogin, listItems, readDetail, extractListInFrame, extractDetailInFrame };
+// 把附件下载到 dir/附件/<requestid>/，用浏览器当前的登录状态。只下配置允许的类型、大小和个数。
+// 返回 { saved, skipped, failed }；每张单据的结果记在 item.detail.files[i].saved / .skip 上
+async function downloadAttachments(context, cfg, items, dir) {
+  const types = (cfg.attachmentTypes || []).map((t) => String(t).toLowerCase().replace(/^\./, ''));
+  const maxBytes = (Number(cfg.maxAttachmentMB) || 20) * 1024 * 1024;
+  const pi = Number(cfg.maxAttachmentsPerItem);
+  const perItem = cfg.maxAttachmentsPerItem === undefined || cfg.maxAttachmentsPerItem === '' || !Number.isFinite(pi) ? 10 : Math.max(0, pi);
+  const stat = { saved: 0, skipped: 0, failed: 0 };
+  for (const it of items) {
+    const files = (it.detail && it.detail.files) || [];
+    if (!files.length) continue;
+    const folder = path.join(dir, '附件', String(it.requestid));
+    let n = 0;
+    const used = new Set();
+    for (const f of files) {
+      const ext = (f.name.match(/\.([A-Za-z0-9]{1,6})$/) || [, ''])[1].toLowerCase();
+      if (types.length && !types.includes(ext)) { f.skip = '类型不在下载范围'; stat.skipped++; continue; }
+      if (n >= perItem) { f.skip = '超过每张单据的下载个数'; stat.skipped++; continue; }
+      try {
+        const res = await context.request.get(new URL(f.url, cfg.baseUrl).href, { timeout: (cfg.pageWaitSeconds || 90) * 1000, maxRedirects: 5 });
+        const type = res.headers()['content-type'] || '';
+        if (!res.ok() || /text\/html/i.test(type)) throw new Error(res.ok() ? '返回的是网页，可能登录已过期' : `HTTP ${res.status()}`);
+        const body = await res.body();
+        if (body.length > maxBytes) { f.skip = '文件太大'; stat.skipped++; continue; }
+        let base = f.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) || `附件${f.id}`;
+        if (used.has(base.toLowerCase())) base = `${f.id}-${base}`;
+        used.add(base.toLowerCase());
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, base), body);
+        f.saved = path.join('附件', String(it.requestid), base);
+        n++; stat.saved++;
+      } catch (e) {
+        f.skip = '下载失败：' + e.message.split('\n')[0];
+        stat.failed++;
+      }
+    }
+  }
+  return stat;
+}
+
+module.exports = { oaError, isLoginUrl, launch, newContext, saveState, ensureSession, interactiveLogin, listItems, readDetail, downloadAttachments, extractListInFrame, extractDetailInFrame };
