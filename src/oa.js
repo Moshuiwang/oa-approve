@@ -320,7 +320,17 @@ function extractDetailInFrame(opts) {
     const recs = [];
     for (let i = 0; i < ts.length; i++) {
       if (!/liststyle/i.test(ts[i].className)) continue;
-      const main = clean(words(ts[i]));
+      // 意见正文在记录里的小框架（iframe name=FCKsigniframe…）里，单独读出来放在最前面（同源，可直接读）
+      let body = '';
+      const fr = ts[i].querySelectorAll('iframe');
+      for (let k = 0; k < fr.length; k++) {
+        try {
+          const doc = fr[k].contentDocument;
+          const t = doc && doc.body ? clean(words(doc.body)) : '';
+          if (t) body += (body ? ' ' : '') + t;
+        } catch (_) { /* 跨域读不到就算了 */ }
+      }
+      const main = clean((body ? body + ' ' : '') + words(ts[i]));
       const next = ts[i + 1] && /singleSignTbl/.test(ts[i + 1].className) ? ts[i + 1] : null;
       const when = next && next.rows[0] ? (clean(words(next.rows[0])).match(/\d{4}-\d{1,2}-\d{1,2}( \d{1,2}:\d{2})?/) || [''])[0] : '';
       // 实测 liststyle 里已含“接收人：xx 时间 [节点 / 操作]”：去掉接收人，时间只留到分钟，已有时间就不再补

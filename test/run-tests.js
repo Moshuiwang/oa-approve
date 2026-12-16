@@ -329,6 +329,20 @@ test('自动审批：OA 自己画的提示层能读出原文，只点层里的�
   assert.deepStrictEqual(hit, ['ok'], '只点提示层里的“确定”，不点层外的，也不点“取消”');
 });
 
+test('E8 详情：签字记录里放在小框架（iframe）里的意见正文也读出来', () => {
+  let JSDOM;
+  try { ({ JSDOM } = require('jsdom')); } catch (_) { return 'skip'; }
+  const html = '<html><body><div id="signall"><table class="liststyle"><tr><td></td></tr><tr><td>'
+    + '<table class="singleSignTbl"><tr><td><a>测试员甲</a><p>产品部</p></td><td><iframe name="FCKsigniframe1"></iframe></td>'
+    + '<td><span>2026-12-16&nbsp;21:39:05</span><span>[4、一级部门负责人 / 批准]</span></td></tr></table>'
+    + '</td></tr></table></div></body></html>';
+  const w = new JSDOM(html, { runScripts: 'outside-only' }).window;
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; } });
+  w.document.querySelector('iframe').contentDocument.body.innerHTML = '<p>同意。</p>';
+  const d = runInWindow(w, oa.extractDetailInFrame, { maxOpinionChars: 300 });
+  assert.strictEqual(d.opinions, '同意。 测试员甲 产品部 2026-12-16 21:39 [4、一级部门负责人 / 批准]');
+});
+
 test('摘要：字段多于上限时，金额和事由优先保留，主表合计优先于明细行', () => {
   const cfg = { ...loadConfig(), maxFieldsPerItem: 8 };
   const fields = [];
