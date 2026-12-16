@@ -194,15 +194,20 @@ test('摘要：明细上限写 0 就是不列明细，未列出的数目准确',
   assert.ok(t1.includes('…另有 4 个次要字段未列出'), t1);
 });
 
-test('E8 详情：页面改写了 Map 和 Set 时仍能读出字段', () => {
-  const w = loadDom('detail-e8-sign.html');
-  if (!w) return 'skip';
-  const RealMap = global.Map, RealSet = global.Set;
-  global.Map = function () { throw new Error('page Map'); };
-  global.Set = function () { throw new Error('page Set'); };
-  let d;
-  try { d = runInWindow(w, oa.extractDetailInFrame, { maxOpinionChars: 300 }); } finally { global.Map = RealMap; global.Set = RealSet; }
-  assert.ok(d.fields.some((f) => f.label === '申请付款金额' && f.value === '2100.00'), JSON.stringify(d.fields));
+test('页面里运行的代码不用 Map、Set、trim（E8 会改写它们）', () => {
+  // 不在测试里真去改全局 Map：新版 jsdom 自己内部也用 Map，会把测试工具本身弄坏（Windows 上实际遇到）。
+  // 改为检查会被送进 OA 页面执行的函数源码
+  const ap = require('../src/approve');
+  const srcs = {
+    extractDetailInFrame: oa.extractDetailInFrame.toString(),
+    extractListInFrame: oa.extractListInFrame.toString(),
+    FIND_APPROVE: ap.FIND_APPROVE,
+    fillRemark: ap.fillRemark.toString(),
+  };
+  for (const [name, src] of Object.entries(srcs)) {
+    assert.ok(!/new\s+(Map|Set|WeakMap)\b/.test(src), `${name} 里用了 Map/Set`);
+    assert.ok(!/\.trim\(\)/.test(src), `${name} 里用了 trim()`);
+  }
 });
 
 test('E8 附件：按文件数（不是元素数）计数，读出文件名、大小和下载地址', () => {
