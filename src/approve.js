@@ -140,7 +140,9 @@ async function clickApprove(page, top, cfg) {
     const label = btn ? await btn.evaluate((e) => String(e.value || e.textContent || '').replace(/\s+/g, '') + '|' + (e.getAttribute('onclick') || '')).catch(() => '') : '';
     if (!/^批准\|.*doSubmit/.test(label)) return { ok: false, why: '找到的按钮不是“批准”，没有点', stop: true };
     const before = page.url();
-    await btn.click({ timeout: 15000 });
+    // E8 的真“批准”按钮藏在隐藏的表格里（尺寸为 0），页面顶部看得见的“批准”只是把点击转给它。
+    // 所以不能像人一样点它，直接触发它自己的 onclick（和点顶部按钮效果相同）
+    await btn.evaluate((e) => { e.click(); });
     // 提交后 E8 会关闭表单或跳到别的页面。只有明确看到“按钮没了”或“地址变了”才算提交；
     // 框架被销毁导致读不到时，记为“不确定”，交给后面的待办核对
     const until = Date.now() + (cfg.pageWaitSeconds || 90) * 1000;
