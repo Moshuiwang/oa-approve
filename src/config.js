@@ -15,13 +15,16 @@ const PATHS = {
   lock: path.join(HOME_DIR, 'run.lock'),
   secretWin: path.join(HOME_DIR, 'password.dpapi'), // 仅 Windows：用当前用户的 DPAPI 加密
   status: path.join(HOME_DIR, 'last-run.json'),
+  rules: path.join(HOME_DIR, 'rules.md'), // 审批规则；行尾带 [自动] 的规则允许自动提交
+  history: path.join(HOME_DIR, 'history'), // 历史已办收集结果（history.csv）
+  approvedLog: path.join(HOME_DIR, 'logs', 'approved.csv'), // 每次自动操作一行
 };
 
 const REPO_DIR = path.resolve(__dirname, '..');
 const EXAMPLE = path.join(REPO_DIR, 'config.example.json');
 
 function ensureDirs() {
-  for (const d of [PATHS.home, PATHS.out, PATHS.logs]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [PATHS.home, PATHS.out, PATHS.logs, PATHS.history]) fs.mkdirSync(d, { recursive: true });
 }
 
 function stripComments(text) {

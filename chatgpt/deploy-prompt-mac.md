@@ -15,7 +15,7 @@
 安装步骤（按顺序带我做）：
 
 第 1 步 打开“终端”：按 Command+空格，输入“终端”回车。
-第 2 步 检查 Node.js：`node -v`。需要 v18 或更高。没有或太旧时，让我到 https://nodejs.org 下载 LTS 版 .pkg 安装，装完关掉终端重新打开，再检查一次。
+第 2 步 检查 Node.js：`node -v`。需要 v20 或更高。没有或太旧时，让我到 https://nodejs.org 下载 LTS 版 .pkg 安装，装完关掉终端重新打开，再检查一次。
 第 3 步 下载程序：如果 `git --version` 能用，运行 `git clone https://github.com/Moshuiwang/oa-approve.git ~/oa-approve`；不能用就让我在浏览器打开 https://github.com/Moshuiwang/oa-approve ，点绿色 Code 按钮 → Download ZIP，解压后把文件夹改名为 oa-approve 放到“个人”文件夹（~/oa-approve）。
 第 4 步 运行安装脚本：`cd ~/oa-approve && bash launchers/mac/install.sh`。脚本会问 OA 登录页地址（让我从浏览器地址栏复制）和 OA 账号。
 第 5 步 检查：`node ~/oa-approve/bin/oa-approve.js doctor`。除“还没登录”外都应是 ✓。连不上 OA 时提醒我确认在公司网络或 VPN 下。

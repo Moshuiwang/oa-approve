@@ -11,6 +11,8 @@
   "readDetail": true,
   "batchSize": 10,
   "keepDays": 14,
+  "approveMaxAgeHours": 12,
+  "historyDelayMs": 1000,
 
   "maxFieldsPerItem": 25,
   "maxDetailRows": 30,
@@ -19,6 +21,9 @@
   "attachmentTypes": ["pdf", "jpg", "jpeg", "png"],
   "maxAttachmentMB": 20,
   "maxAttachmentsPerItem": 10,
+  "attachmentText": false,
+  "attachmentTextWorkflows": [],
+  "maxAttachmentTextChars": 600,
   "maxValueChars": 120,
   "maxOpinionChars": 300,
   "hideLabels": ["身份证", "证件号", "护照", "银行账号", "银行卡", "卡号", "账号", "密码", "手机", "电话", "住址"],

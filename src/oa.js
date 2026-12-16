@@ -201,7 +201,8 @@ async function clickNextPage(frame) {
   return true;
 }
 
-async function listItems(context, cfg, { source = 'todo', max } = {}) {
+// stopWhen(本页最后一条) 返回 true 时不再翻页（已办列表新到旧，读到比起始日期更早的就够了）
+async function listItems(context, cfg, { source = 'todo', max, stopWhen } = {}) {
   const entry = source === 'handled' ? '/workflow/request/RequestHandled.jsp' : '/workflow/request/RequestView.jsp';
   const page = await lightPage(context);
   try {
@@ -225,6 +226,7 @@ async function listItems(context, cfg, { source = 'todo', max } = {}) {
       if (total === null) total = res.total;
       for (const it of res.items) if (!seen.has(it.requestid)) { seen.add(it.requestid); all.push(it); }
       if (all.length >= max || (total !== null && all.length >= total)) break;
+      if (stopWhen && res.items.length && stopWhen(res.items[res.items.length - 1])) break;
       const prevFirst = res.firstId;
       if (!(await clickNextPage(frame))) break;
       const changed = await frame.waitForFunction((pf) => {

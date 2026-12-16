@@ -35,7 +35,7 @@ OA 待办 ──(本机后台读取)──> 摘要 batch-1.txt …
 
 ## 快速开始
 
-1. 安装 Node.js 18+。
+1. 安装 Node.js 20+。
 2. 下载本仓库。
 3. Mac：`bash launchers/mac/install.sh`；Windows：`powershell -ExecutionPolicy Bypass -File launchers\windows\install.ps1`
 4. 双击 `launchers/…/1-登录`，在弹出的窗口登录 OA。

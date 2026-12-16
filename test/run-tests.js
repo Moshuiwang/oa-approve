@@ -242,6 +242,68 @@ test('附件下载：只下允许的类型，网页（登录过期）算失败�
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('自动审批：规则文件里只有行尾带 [自动] 的规则才放行', () => {
+  const ap = require('../src/approve');
+  const rules = ap.parseRules([
+    '## 我的审批规则',
+    'R04 请假：天数 ≤ 3 天，且类型是年假 → 同意。意见：“同意。” [自动]',
+    '- R05 上班确认：有原因 → 同意。 ［自动］',
+    'R02 费用报销：总额 > 5000 元 → 交给本人判断。',
+    'R09 说明里提到 [自动] 但不在行尾 → 同意。',
+  ].join('\n'));
+  assert.deepStrictEqual(Object.keys(rules).sort(), ['R02', 'R04', 'R05', 'R09']);
+  assert.ok(rules.R04.auto && rules.R05.auto);
+  assert.ok(!rules.R02.auto && !rules.R09.auto);
+  const D = { detailOk: true };
+  const ok = (r, item = D) => ap.checkAuto(r, rules, item);
+  assert.ok(ok({ decision: '同意', rules: 'R04', comment: '同意。' }).ok);
+  assert.ok(ok({ decision: '同意', rules: 'R04；R05', comment: '同意。' }).ok);
+  assert.match(ok({ decision: '同意', rules: 'R04；R02', comment: '同意。' }).why, /R02 没有标/);
+  assert.match(ok({ decision: '退回', rules: 'R04', comment: 'x' }).why, /不是“同意”/);
+  assert.match(ok({ decision: '同意', rules: '', comment: 'x' }).why, /没有写命中/);
+  assert.match(ok({ decision: '同意', rules: 'R99', comment: 'x' }).why, /不在规则文件/);
+  assert.match(ok({ decision: '同意', rules: 'R04', comment: '  ' }).why, /意见是空的/);
+  assert.match(ok({ decision: '同意', rules: 'R04', comment: '同意' }, { detailOk: false }).why, /详情没读到/);
+  assert.match(ok({ decision: '同意', rules: 'R04', comment: '同意' }, {}).why, /详情没读到/, '旧摘要没有 detailOk 也要拦');
+  // 认不出的写法一律不放行，不能悄悄丢掉
+  assert.match(ok({ decision: '同意', rules: 'R04；R02（金额超限）', comment: 'x' }, D).why, /写法认不出/);
+  assert.match(ok({ decision: '同意', rules: 'R04,R０２', comment: 'x' }, D).why, /写法认不出/);
+  assert.ok(ok({ decision: '同意', rules: 'r04, R 05', comment: 'x' }, D).ok, '小写和中间空格可以');
+  assert.match(ok({ decision: '同意', rules: 'R4', comment: 'x' }, D).why, /R4 不在规则文件/, 'R4 和 R04 不是同一条');
+});
+
+test('自动审批：只认外层框架里 onclick 调 doSubmit 的“批准”按钮', () => {
+  let JSDOM;
+  try { ({ JSDOM } = require('jsdom')); } catch (_) { return 'skip'; }
+  const ap = require('../src/approve');
+  const find = (html) => {
+    const w = new JSDOM(html, { runScripts: 'outside-only' }).window;
+    return w.eval(ap.FIND_APPROVE);
+  };
+  // 仿真实 E8 顶部菜单：同名按钮有不带 onclick 的占位，也有真正的按钮
+  assert.strictEqual(find('<input type="button" value="批准"><input type="button" value="保存" onclick="bodyiframe.doSave_nNew(this);"><input type="button" value="批准" onclick="bodyiframe.doSubmitNoBack(this);">'), 2);
+  assert.strictEqual(find('<input type="button" value="退回" onclick="bodyiframe.doReject_New();">'), -1);
+  assert.strictEqual(find('<button onclick="parent.doSubmitNoBack(this)"> 批 准 </button>'), 0);
+});
+
+test('历史收集：读→写→再读多轮，防公式引号不叠加，内容不变', () => {
+  const os = require('os');
+  const H = require('../src/history');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oa-hist-')), 'h.csv');
+  const row = Object.fromEntries(H.COLUMNS.map((c) => [c, '']));
+  Object.assign(row, { 单据编号: '1', 标题: '=SUM(A1) "引号", 逗号\n换行', 当前节点: '-归档', 签字记录: '测试员甲 产品部 2026-12-01 09:10 [1、申请人 / 提交]' });
+  for (let i = 0; i < 3; i++) {
+    const rows = i === 0 ? [row] : H.readHistory(f);
+    assert.ok(H.writeHistory(f, rows));
+  }
+  const back = H.readHistory(f)[0];
+  assert.strictEqual(back['标题'], row['标题']);
+  assert.strictEqual(back['当前节点'], row['当前节点']);
+  assert.strictEqual(back['签字记录'], row['签字记录']);
+  assert.ok(fs.readFileSync(f, 'utf8').startsWith('\uFEFF'));
+  assert.ok(!fs.readdirSync(path.dirname(f)).some((n) => n.endsWith('.tmp')), '不留临时文件');
+});
+
 test('摘要：字段多于上限时，金额和事由优先保留，主表合计优先于明细行', () => {
   const cfg = { ...loadConfig(), maxFieldsPerItem: 8 };
   const fields = [];
@@ -395,6 +457,88 @@ test('定时时间格式检查', () => {
   assert.deepStrictEqual(schedule.parseTimes(['8:30', '13:05']), [{ h: 8, m: 30, tag: '0830' }, { h: 13, m: 5, tag: '1305' }]);
   assert.throws(() => schedule.parseTimes(['25:00']));
   assert.throws(() => schedule.parseTimes(['abc']));
+});
+
+test('PDF 文字：读出文字、字数上限、扫描件说明、坏文件不中断、按流程过滤、摘要行', async () => {
+  const os = require('os');
+  const { makePdf } = require('./fixtures/make-pdf');
+  const pdftext = require('../src/pdftext');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oa-pdf-'));
+  fs.writeFileSync(path.join(dir, 'a.pdf'), makePdf(['Invoice No 12345', 'Total 880.00 CNY', 'Card 6222021234567890123']));
+  fs.writeFileSync(path.join(dir, 'b.pdf'), makePdf([]));
+  fs.writeFileSync(path.join(dir, 'c.pdf'), 'not a pdf');
+  const mk = (wf) => ({ requestid: '1', title: '测试单', '工作流': wf, detail: { fields: [], files: [
+    { name: 'a.pdf', saved: 'a.pdf' }, { name: 'b.pdf', saved: 'b.pdf' }, { name: 'c.pdf', saved: 'c.pdf' }, { name: 'd.docx', saved: 'd.docx' } ] } });
+  const cfg = { ...loadConfig(), maxAttachmentTextChars: 600, attachmentTextWorkflows: [] };
+  const items = [mk('费用报销')];
+  const st = await pdftext.extractAttachmentText(items, cfg, dir);
+  assert.deepStrictEqual(st, { read: 1, noText: 1, failed: 1 });
+  const f = items[0].detail.files;
+  assert.ok(f[0].text.startsWith('Invoice No 12345 Total 880.00 CNY'));
+  assert.ok(/扫描件/.test(f[1].textNote));
+  assert.ok(f[2].textNote && !f[2].text);
+  assert.strictEqual(f[3].text, undefined);
+  const lines = digest.itemLines(items[0], cfg).join('\n');
+  assert.ok(/· a\.pdf 文字：Invoice No 12345/.test(lines));
+  assert.ok(lines.includes('6222****0123') && !lines.includes('6222021234567890123'));
+  assert.ok(/· b\.pdf .*扫描件/.test(lines));
+  const lim = [mk('x')];
+  await pdftext.extractAttachmentText(lim, { ...cfg, maxAttachmentTextChars: 50 }, dir);
+  assert.ok(lim[0].detail.files[0].text.length <= 51 && lim[0].detail.files[0].text.endsWith('…'));
+  const hit = [mk('费用报销')]; const miss = [mk('请假申请')];
+  const c2 = { ...cfg, attachmentTextWorkflows: ['报销'] };
+  await pdftext.extractAttachmentText(hit, c2, dir); await pdftext.extractAttachmentText(miss, c2, dir);
+  assert.ok(hit[0].detail.files[0].text);
+  assert.strictEqual(miss[0].detail.files[0].text, undefined);
+  assert.ok(!digest.itemLines(miss[0], cfg).join('\n').includes('文字：'));
+});
+
+// ---------- 历史已办收集（合成数据） ----------
+const history = require('../src/history');
+
+test('history：流程状态推断', () => {
+  assert.strictEqual(history.deriveStatus('归档', ''), '已归档');
+  assert.strictEqual(history.deriveStatus('流程结束', '张三'), '已归档');
+  assert.strictEqual(history.deriveStatus('部门审批', '张三'), '审批中');
+  assert.strictEqual(history.deriveStatus('部门审批', '  '), '未知');
+  assert.strictEqual(history.deriveStatus('', ''), '未知');
+});
+
+test('history：公式防护', () => {
+  for (const c of ['=1+1', '+1', '-1', '@SUM(A1)']) assert.strictEqual(history.csvCell(c), "'" + c);
+  assert.strictEqual(history.csvCell('正常'), '正常');
+});
+
+test('history：CSV 往返（逗号、引号、换行、公式）和 BOM', () => {
+  const rows = [{ '单据编号': '1', '标题': '含,逗号 和 "引号"\n换行', '签字记录': '=cmd|x' }, { '单据编号': '2', '标题': '普通' }];
+  const f = path.join(TMP, 'h', 'rt.csv');
+  history.writeHistory(f, rows);
+  assert.strictEqual(fs.readFileSync(f)[0], 0xEF);
+  const back = history.readHistory(f);
+  assert.strictEqual(back.length, 2);
+  assert.strictEqual(back[0]['标题'], '含,逗号 和 "引号"\n换行');
+  assert.strictEqual(back[0]['签字记录'], '=cmd|x');
+  assert.strictEqual(back[1]['标题'], '普通');
+});
+
+test('history：续收合并（保留签字记录，刷新节点和状态）', () => {
+  const f = path.join(TMP, 'h', 'merge.csv');
+  const first = history.mergeList([], [{ requestid: '10', title: '甲', 当前节点: '部门审批', 未操作者: '李四' }, { requestid: '11', title: '乙', 当前节点: '归档' }], 't1');
+  first[0]['签字记录'] = '王五 2026-01-02 [批准]';
+  history.writeHistory(f, first);
+  const second = history.mergeList(history.readHistory(f), [{ requestid: '12', title: '丙', 当前节点: '归档' }, { requestid: '10', title: '甲', 当前节点: '归档', 未操作者: '' }], 't2');
+  assert.deepStrictEqual(second.map((r) => r['单据编号']), ['12', '10', '11']);
+  const r10 = second.find((r) => r['单据编号'] === '10');
+  assert.strictEqual(r10['签字记录'], '王五 2026-01-02 [批准]');
+  assert.strictEqual(r10['流程状态'], '已归档');
+  assert.strictEqual(r10['收集时间'], 't2');
+  assert.strictEqual(second.find((r) => r['单据编号'] === '11')['收集时间'], 't1');
+});
+
+test('history：--since 日期比较', () => {
+  assert.strictEqual(history.olderThan('2025-12-31 10:00:00', '2026-01-01'), true);
+  assert.strictEqual(history.olderThan('2026-01-01 00:00:00', '2026-01-01'), false);
+  assert.strictEqual(history.olderThan('', '2026-01-01'), false);
 });
 
 (async () => {

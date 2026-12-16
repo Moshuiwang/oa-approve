@@ -12,7 +12,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   exit 1
 }
 $major = [int](node -p "process.versions.node.split('.')[0]")
-if ($major -lt 18) { Write-Host "✗ Node.js 版本是 $(node -v)，需要 18 或更高。"; exit 1 }
+if ($major -lt 20) { Write-Host "✗ Node.js 版本是 $(node -v)，需要 20 或更高。"; exit 1 }
 Write-Host "✓ Node.js $(node -v)"
 
 if ($AppDir.Length -gt 60) {

@@ -11,8 +11,8 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
-if [ "$NODE_MAJOR" -lt 18 ]; then
-  echo "✗ Node.js 版本是 $(node -v)，需要 18 或更高。请到 https://nodejs.org 安装 LTS 版。"
+if [ "$NODE_MAJOR" -lt 20 ]; then
+  echo "✗ Node.js 版本是 $(node -v)，需要 20 或更高。请到 https://nodejs.org 安装 LTS 版。"
   exit 1
 fi
 echo "✓ Node.js $(node -v)"

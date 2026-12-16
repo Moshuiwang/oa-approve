@@ -13,6 +13,15 @@ function maskDigits(v) {
   return v.replace(/\d{12,}/g, (d) => d.slice(0, 4) + '****' + d.slice(-4));
 }
 
+// PDF 文字和文件名里，卡号常被空格或横线分成几组（6222 0212 3456 7890），身份证号末位可能是 X：
+// 把“数字之间只隔单个空格或横线、合计 12 位以上”的串也打码，只保留首尾 4 位数字
+function maskLoose(v) {
+  return maskDigits(String(v)).replace(/\d(?:[ -]?\d){11,}[Xx]?/g, (m) => {
+    const digits = m.replace(/[^\dXx]/g, '');
+    return digits.slice(0, 4) + '****' + digits.slice(-4);
+  });
+}
+
 function cut(v, n) { return v.length > n ? v.slice(0, n) + '…' : v; }
 
 function matchesAny(label, list) { return (list || []).some((k) => k && label.includes(k)); }
@@ -100,8 +109,12 @@ function itemLines(item, cfg) {
     if (dropped > 0) lines.push(`…另有 ${dropped} 个次要字段未列出`);
     if (d.files && d.files.length) {
       // 列出文件名和大小；下载过的注明“已下载”，方便 ChatGPT 桌面版按路径去读
-      const list = d.files.map((f) => `${cut(f.name, 60)}${f.size ? `（${f.size}）` : ''}${f.saved ? '［已下载］' : ''}`);
+      const list = d.files.map((f) => `${cut(maskLoose(f.name), 60)}${f.size ? `（${f.size}）` : ''}${f.saved ? '［已下载］' : ''}`);
       lines.push(`- 附件（${d.files.length} 个）：${list.join('；')}`);
+      for (const f of d.files) {
+        if (f.text) lines.push(`  · ${cut(maskLoose(f.name), 60)} 文字：${maskLoose(f.text)}`);
+        else if (f.textNote) lines.push(`  · ${cut(maskLoose(f.name), 60)} ${f.textNote}`);
+      }
     } else if (d.attachments) lines.push(`- 附件：${d.attachments} 个`);
     if (d.opinions) lines.push(`- 已有意见：${cut(maskDigits(d.opinions), cfg.maxOpinionChars)}`);
   }
@@ -140,7 +153,9 @@ function writeRun(items, cfg, { source, dir } = {}) {
     fs.writeFileSync(f, batchText(b, cfg, { index: i + 1, count: batches.length, runLabel }), 'utf8');
     return f;
   });
-  const index = items.map((it) => ({ requestid: it.requestid, title: it.title, workflow: it['工作流'] || '' }));
+  // detailOk：详情读到了而且有字段。自动审批只处理 detailOk 的单据
+  const index = items.map((it) => ({ requestid: it.requestid, title: it.title, workflow: it['工作流'] || '',
+    detailOk: !!(it.detail && !it.detail.error && it.detail.fields && it.detail.fields.length) }));
   const meta = { createdAt: new Date().toISOString(), source, count: items.length, batches: files.length, dir, baseUrl: cfg.baseUrl, items: index };
   fs.writeFileSync(path.join(dir, 'items.json'), JSON.stringify(meta, null, 2), 'utf8');
   fs.writeFileSync(PATHS.latest, JSON.stringify({ dir, createdAt: meta.createdAt, count: items.length, batches: files.length }, null, 2), 'utf8');
@@ -170,4 +185,4 @@ function cleanupOld(cfg) {
   return n;
 }
 
-module.exports = { fieldRank, itemLines, batchText, writeRun, newRunDir, latestRun, cleanupOld, maskDigits };
+module.exports = { maskLoose, fieldRank, itemLines, batchText, writeRun, newRunDir, latestRun, cleanupOld, maskDigits };
